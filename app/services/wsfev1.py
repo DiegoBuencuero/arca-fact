@@ -214,28 +214,51 @@ class WSFEv1:
         try:
             auth = self._get_auth()
 
-            items_array = []
-            for item in comprobante.items:
-                items_array.append({
-                    'Codigo': item.codigo,
-                    'Descripcion': item.descripcion,
-                    'Cantidad': float(item.cantidad),
-                    'PrecioUnitario': float(item.precio_unitario),
-                    'Alicuota': PORCENTAJE_IVA[item.alicuota_iva_id],
-                    'ImptoLiq': float(item.iva_monto),
-                    'Total': float(item.total),
-                })
+            # Convertir fecha a formato YYYYMMDD si es necesario
+            fecha_str = comprobante.fecha
+            if '-' in fecha_str:
+                fecha_str = fecha_str.replace('-', '')
 
-            tributos = []
+            # Construir array de AlicIva
+            ns = '{http://ar.gov.afip.dif.FEV1/}'
+            AlicIva = self.client.get_type(f'{ns}AlicIva')
+            ArrayOfAlicIva = self.client.get_type(f'{ns}ArrayOfAlicIva')
+
+            iva_items = []
             for aid, monto in comprobante.iva_detallado.items():
-                tributos.append({
-                    'Id': aid,
-                    'Desc': f"IVA {PORCENTAJE_IVA[aid]}%",
-                    'BaseImp': float(comprobante.subtotal),
-                    'Alic': PORCENTAJE_IVA[aid],
-                    'Importe': float(monto),
-                })
+                iva_items.append(AlicIva(
+                    Id=aid,
+                    BaseImp=float(comprobante.subtotal),
+                    Importe=float(monto),
+                ))
+            iva_array = ArrayOfAlicIva(iva_items) if iva_items else None
 
+            # Construir FECAEDetRequest
+            FECAEDetRequest = self.client.get_type(f'{ns}FECAEDetRequest')
+            fe_det = FECAEDetRequest(
+                Concepto=1,  # 1=Producto/Servicio
+                DocTipo=DOC_TIPO[comprobante.doc_receptor_tipo],
+                DocNro=comprobante.doc_receptor_numero,
+                CbteDesde=comprobante.cbte_numero,
+                CbteHasta=comprobante.cbte_numero,
+                CbteFch=fecha_str,
+                ImpTotal=float(comprobante.total),  # Subtotal + IVA
+                ImpTotConc=0.0,  # Inafecto a IVA
+                ImpNeto=float(comprobante.subtotal),  # Base imponible
+                ImpOpEx=0.0,  # Operaciones exentas
+                ImpTrib=0.0,  # Otros tributos (no IVA)
+                ImpIVA=float(comprobante.iva_total),  # Solo IVA
+                MonId='PES' if comprobante.moneda == 'ARS' else 'DOL',
+                MonCotiz=float(comprobante.ctz_moneda),
+                CondicionIVAReceptorId=CONDICION_IVA_RECEPTOR[comprobante.condicion_iva_receptor],
+                Iva=iva_array,
+            )
+
+            # Construir array de detalles
+            ArrayOfFECAEDetRequest = self.client.get_type(f'{ns}ArrayOfFECAEDetRequest')
+            fe_det_array = ArrayOfFECAEDetRequest([fe_det])
+
+            # Construir request completo
             request = {
                 'Auth': auth,
                 'FeCAEReq': {
@@ -244,45 +267,29 @@ class WSFEv1:
                         'PtoVta': comprobante.punto_venta,
                         'CbteTipo': CBTE_TIPO[comprobante.cbte_tipo],
                     },
-                    'FeDetReq': {
-                        'FEFormaPago': [
-                            {
-                                'Concepto': comprobante.cbte_numero,
-                                'DocTipo': DOC_TIPO[comprobante.doc_receptor_tipo],
-                                'DocNro': comprobante.doc_receptor_numero,
-                                'CbteDesde': comprobante.cbte_numero,
-                                'CbteHasta': comprobante.cbte_numero,
-                                'CbteFecha': int(comprobante.fecha.replace('-', '')),
-                                'ImpTotal': float(comprobante.total),
-                                'ImpTotConc': 0,
-                                'ImpNeto': float(comprobante.subtotal),
-                                'ImpOpEx': 0,
-                                'ImpTrib': float(comprobante.iva_total),
-                                'ImpIVA': float(comprobante.iva_total),
-                                'Moneda': comprobante.moneda,
-                                'CtzMoneda': float(comprobante.ctz_moneda),
-                                'Iva': tributos,
-                                'Tributos': [],
-                                'Opcional': [],
-                                'Actividades': [],
-                                'Compradores': [],
-                            }
-                        ]
-                    }
+                    'FeDetReq': fe_det_array
                 }
             }
 
             response = self.client.service.FECAESolicitar(**request)
 
-            fe_result = response.FeDetResult.FEResultados.Comprobante
+            # La respuesta es un FECAEResponse con FeDetResp (array de FECAEDetResponse)
+            if not response.FeDetResp or not response.FeDetResp.FECAEDetResponse:
+                raise ARCAError("Respuesta vacía de FECAESolicitar")
+
+            fe_result = response.FeDetResp.FECAEDetResponse[0]
+
             if fe_result.Resultado != 'A':
-                obs = '\n'.join([o.Msg for o in fe_result.Observaciones]) if fe_result.Observaciones else 'Unknown error'
-                raise ARCAError(f"CAE rechazado: {obs}")
+                obs_list = []
+                if fe_result.Observaciones and fe_result.Observaciones.Obs:
+                    obs_list = [f"{o.Code}: {o.Msg}" for o in fe_result.Observaciones.Obs]
+                obs_str = '; '.join(obs_list) if obs_list else 'Unknown error'
+                raise ARCAError(f"CAE rechazado: {obs_str}")
 
             return {
                 'cae': fe_result.CAE,
                 'cae_vencimiento': fe_result.CAEFchVto,
-                'cbte_numero': fe_result.CbteNro,
+                'cbte_numero': fe_result.CbteHasta,
                 'resultado': fe_result.Resultado,
             }
         except ARCAError:
