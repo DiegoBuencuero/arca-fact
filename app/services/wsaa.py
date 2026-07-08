@@ -11,6 +11,7 @@ from typing import Optional
 import base64
 import subprocess
 import tempfile
+import re
 
 from zeep import Client
 from zeep.transports import Transport
@@ -71,6 +72,12 @@ class WSAA:
         self.ta_cache_dir = Path(ta_cache_dir)
         self.wsaa_url = self.WSAA_PROD if produccion else self.WSAA_HOMO
         self.ta_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    def _clean(self, s: Optional[str]) -> Optional[str]:
+        """Elimina caracteres de control y whitespace de bordes"""
+        if s is None:
+            return None
+        return re.sub(r'[\x00-\x1F\x7F]', '', s).strip()
 
     def _get_tra_xml(self, service: str) -> str:
         """Genera XML del TRA (Ticket Requerimiento Acceso)"""
@@ -206,10 +213,10 @@ class WSAA:
         except ET.ParseError as e:
             raise ARCAError(f'Error al parsear respuesta XML de WSAA: {str(e)}')
 
-        token = root.findtext('.//token')
-        sign = root.findtext('.//sign')
-        expiration_str = root.findtext('.//expirationTime')
-        generado = root.findtext('.//generationTime')
+        token = self._clean(root.findtext('.//token'))
+        sign = self._clean(root.findtext('.//sign'))
+        expiration_str = self._clean(root.findtext('.//expirationTime'))
+        generado = self._clean(root.findtext('.//generationTime'))
 
         if not all([token, sign, expiration_str]):
             raise ARCAError(
