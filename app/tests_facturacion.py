@@ -280,6 +280,133 @@ class TestFacturacionIdempotencia(TestCase):
                 assert mock_cae.call_count == 0
 
 
+class TestFacturacionRedondeo(TestCase):
+    """Tests para redondeo: neto + iva == total exacto (método del residuo)"""
+
+    def setUp(self):
+        self.sucursal = Sucursal.objects.create(
+            nombre='Casa Central',
+            numero=1,
+            direccion='Av. Principal 100',
+            ciudad='CABA',
+            provincia='Buenos Aires',
+            codigo_postal='1000',
+            activa=True,
+        )
+        # Producto con IVA 10.5%
+        self.prod_105 = Producto.objects.create(
+            nombre='Producto 10.5%',
+            codigo='PROD105',
+            precio_unitario=Decimal('10500.00'),
+            alicuota_iva=Decimal('10.5'),
+        )
+        # Producto con IVA 10.5% (otro)
+        self.prod_105_b = Producto.objects.create(
+            nombre='Producto 10.5% B',
+            codigo='PROD105B',
+            precio_unitario=Decimal('6800.00'),
+            alicuota_iva=Decimal('10.5'),
+        )
+
+    def test_redondeo_24400_exactos(self):
+        """2×$10500 + 0.5×$6800 = $24400.00 exactos (único IVA)
+        Verificar que neto + iva == 24400.00 al centavo"""
+        venta = Venta.objects.create(
+            sucursal=self.sucursal,
+            cliente=None,
+            numero=1,
+            tipo_comprobante='FA',
+            estado='BORRADOR',
+        )
+        # 2 unidades a $10500 = $21000
+        ItemVenta.objects.create(
+            venta=venta,
+            producto=self.prod_105,
+            cantidad=Decimal('2'),
+            precio_unitario=self.prod_105.precio_unitario,
+        )
+        # 0.5 unidades a $6800 = $3400
+        ItemVenta.objects.create(
+            venta=venta,
+            producto=self.prod_105_b,
+            cantidad=Decimal('0.5'),
+            precio_unitario=self.prod_105_b.precio_unitario,
+        )
+        # Total final esperado: $21000 + $3400 = $24400
+
+        with patch('app.facturacion.arca_client.wsfev1.fe_comp_ultimo_autorizado', return_value=0):
+            with patch('app.facturacion.arca_client.wsfev1.fe_cae_solicitar') as mock_cae:
+                # Capturar el Comprobante que se envía a ARCA
+                capturado = []
+                def capturar_comp(comp):
+                    capturado.append(comp)
+                    return {
+                        'cae': '12345678901234',
+                        'cae_vencimiento': '20260710',
+                        'cbte_numero': 1,
+                        'resultado': 'A',
+                    }
+                mock_cae.side_effect = capturar_comp
+
+                comp = facturar_venta(venta)
+
+                # Verificar que neto + iva == total
+                assert comp.total == Decimal('24400.00'), f"Total debe ser 24400.00, got {comp.total}"
+                assert comp.neto + comp.iva == comp.total, \
+                    f"neto({comp.neto}) + iva({comp.iva}) != total({comp.total})"
+
+    def test_redondeo_iva_mixto_exacto(self):
+        """IVA mixto donde neto + iva == total exacto
+        Ejemplo: 1×$10500 (10.5%) + 1×$1210 (21%) = $11710
+        neto = 10500/1.105 + 1210/1.21 = $9502.26 + $1000 = $10502.26
+        iva = 11710 - 10502.26 = $1207.74
+        Verificar: 10502.26 + 1207.74 == 11710.00 exacto"""
+        prod_21 = Producto.objects.create(
+            nombre='Producto 21%',
+            codigo='PROD21',
+            precio_unitario=Decimal('1210.00'),
+            alicuota_iva=Decimal('21'),
+        )
+
+        venta = Venta.objects.create(
+            sucursal=self.sucursal,
+            cliente=None,
+            numero=1,
+            tipo_comprobante='FA',
+            estado='BORRADOR',
+        )
+        ItemVenta.objects.create(
+            venta=venta,
+            producto=self.prod_105,
+            cantidad=Decimal('1'),
+            precio_unitario=self.prod_105.precio_unitario,
+        )
+        ItemVenta.objects.create(
+            venta=venta,
+            producto=prod_21,
+            cantidad=Decimal('1'),
+            precio_unitario=prod_21.precio_unitario,
+        )
+
+        with patch('app.facturacion.arca_client.wsfev1.fe_comp_ultimo_autorizado', return_value=0):
+            with patch('app.facturacion.arca_client.wsfev1.fe_cae_solicitar') as mock_cae:
+                mock_cae.return_value = {
+                    'cae': '12345678901234',
+                    'cae_vencimiento': '20260710',
+                    'cbte_numero': 1,
+                    'resultado': 'A',
+                }
+
+                comp = facturar_venta(venta)
+
+                # Verificar exactitud: neto + iva == total
+                total_recalculado = comp.neto + comp.iva
+                assert total_recalculado == comp.total, \
+                    f"neto({comp.neto}) + iva({comp.iva}) = {total_recalculado} != total({comp.total})"
+                # Suma debe ser $11710
+                assert comp.total == Decimal('11710.00')
+
+
 class TestFacturacionValidaciones(TestCase):
     """Tests para validaciones previas"""
 

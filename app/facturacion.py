@@ -1,10 +1,12 @@
 """
 Facturación: caso de uso Venta → ARCA (Fase 2)
 Genera comprobantes fiscales (Factura A/B/C) emitiendo CAE contra ARCA.
+
+Método del residuo: garantiza que neto + iva == total exacto al centavo.
 """
 
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.utils import timezone
 
@@ -95,31 +97,70 @@ def facturar_venta(venta: Venta) -> Comprobante:
     except ARCAError as e:
         raise ARCAError(f'No se pudo obtener último comprobante: {str(e)}')
 
-    # 5. ARMAR ITEMS
-    # Los precios en el sistema son FINALES (IVA incluido)
-    # ARCA espera neto, así que convertimos: neto = final / (1 + alicuota/100)
-    items_ws = []
+    # 5. ARMAR ITEMS (MÉTODO DEL RESIDUO)
+    # Los precios en el sistema son FINALES (IVA incluido).
+    # Agrupamos por alícuota, sumamos finales sin redondear, luego:
+    #   final_redondeado = suma finales redondeada
+    #   neto_redondeado = final / (1 + alic/100) redondeado
+    #   iva = final_redondeado - neto_redondeado (residuo: garantiza exactitud)
+    # Esto asegura que neto + iva == total al centavo, sin acumulación de errores.
+
+    # Paso 1: agrupar items por alícuota y sumar importes finales
+    finales_por_alicuota = {}  # {alicuota_pct: Decimal(suma_finales)}
+    items_por_alicuota = {}    # {alicuota_pct: [ItemVenta, ...]}
+
     for item_venta in venta.items.all():
-        precio_final = Decimal(str(item_venta.precio_unitario))
         alicuota_pct = Decimal(str(item_venta.producto.alicuota_iva))
+        final_item = (item_venta.cantidad * Decimal(str(item_venta.precio_unitario)))
 
-        # Convertir precio final a neto
-        if alicuota_pct > 0:
-            precio_neto = precio_final / (1 + alicuota_pct / 100)
-        else:
-            precio_neto = precio_final
+        if alicuota_pct not in finales_por_alicuota:
+            finales_por_alicuota[alicuota_pct] = Decimal('0')
+            items_por_alicuota[alicuota_pct] = []
 
-        alicuota_id = IVA_ALICUOTA.get(alicuota_pct)
+        finales_por_alicuota[alicuota_pct] += final_item
+        items_por_alicuota[alicuota_pct].append(item_venta)
+
+    # Paso 2: procesar cada alícuota (calcular neto + iva con método del residuo)
+    items_ws = []
+    netos_y_ivas = {}  # {alicuota_pct: (neto_total, iva_total)}
+
+    for alicuota_pct, suma_finales_sin_redondear in finales_por_alicuota.items():
+        alicuota_id = IVA_ALICUOTA.get(float(alicuota_pct))
         if alicuota_id is None:
             raise ValueError(f'Alícuota IVA {alicuota_pct}% no permitida')
 
-        items_ws.append(ItemComprobante(
-            codigo=item_venta.producto.codigo,
-            descripcion=item_venta.producto.nombre,
-            cantidad=item_venta.cantidad,
-            precio_unitario=Decimal(str(precio_neto)),
-            alicuota_iva_id=alicuota_id,
-        ))
+        # Redondear final
+        final_redondeado = suma_finales_sin_redondear.quantize(Decimal('0.01'))
+
+        # Calcular neto redondeado
+        if alicuota_pct > 0:
+            neto_redondeado = (final_redondeado / (1 + alicuota_pct / 100)).quantize(
+                Decimal('0.01'), rounding=ROUND_HALF_UP
+            )
+        else:
+            neto_redondeado = final_redondeado
+
+        # IVA por residuo: garantiza que neto + iva == final exacto
+        iva_total = final_redondeado - neto_redondeado
+        netos_y_ivas[alicuota_pct] = (neto_redondeado, iva_total)
+
+        # Distribuir neto proporcional por item (para ARCA)
+        items_grupo = items_por_alicuota[alicuota_pct]
+        cantidad_total = sum(item.cantidad for item in items_grupo)
+
+        for item_venta in items_grupo:
+            proporcion = item_venta.cantidad / cantidad_total
+            precio_neto_item = (neto_redondeado * proporcion / item_venta.cantidad).quantize(
+                Decimal('0.01'), rounding=ROUND_HALF_UP
+            )
+
+            items_ws.append(ItemComprobante(
+                codigo=item_venta.producto.codigo,
+                descripcion=item_venta.producto.nombre,
+                cantidad=item_venta.cantidad,
+                precio_unitario=precio_neto_item,
+                alicuota_iva_id=alicuota_id,
+            ))
 
     # Fecha en formato YYYYMMDD
     fecha_str = timezone.now().strftime('%Y%m%d')

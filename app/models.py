@@ -157,6 +157,22 @@ class ItemVenta(models.Model):
     def __str__(self):
         return f"{self.venta.numero} - {self.producto.nombre}"
 
+    def save(self, *args, **kwargs):
+        """Calcula automáticamente subtotal, impuesto y total basado en cantidad/precio/alícuota"""
+        from decimal import Decimal
+
+        # Subtotal = cantidad * precio_unitario (sin IVA)
+        self.subtotal = (self.cantidad * self.precio_unitario).quantize(Decimal('0.01'))
+
+        # Impuesto = subtotal * (alícuota / 100)
+        alicuota = self.producto.alicuota_iva / Decimal('100')
+        self.impuesto = (self.subtotal * alicuota).quantize(Decimal('0.01'))
+
+        # Total = subtotal + impuesto
+        self.total = (self.subtotal + self.impuesto).quantize(Decimal('0.01'))
+
+        super().save(*args, **kwargs)
+
 
 class Comprobante(models.Model):
     venta = models.OneToOneField(Venta, on_delete=models.CASCADE, related_name='comprobante')
