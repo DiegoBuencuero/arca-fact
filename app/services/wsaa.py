@@ -9,16 +9,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 import base64
+import subprocess
+import tempfile
 
 from zeep import Client
-from zeep.wsdl import wsdl
-
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.backends import default_backend
-from cryptography import x509
-from cryptography.x509.oid import NameOID
-import OpenSSL.crypto as crypto
+from zeep.transports import Transport
+from requests import Session
+import ssl
 
 
 class ARCAError(Exception):
@@ -92,17 +89,34 @@ class WSAA:
         return ET.tostring(tra, encoding='unicode')
 
     def _sign_tra(self, tra_xml: str) -> str:
-        """Firma el TRA con CMS/PKCS#7"""
-        cert_data = self.cert_path.read_bytes()
-        key_data = self.key_path.read_bytes()
+        """Firma el TRA con CMS/PKCS#7 usando openssl smime"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmpdir = Path(tmpdir)
 
-        cert = crypto.load_certificate(crypto.FILETYPE_PEM, cert_data)
-        key = crypto.load_privatekey(crypto.FILETYPE_PEM, key_data)
+            xml_file = tmpdir / 'tra.xml'
+            xml_file.write_text(tra_xml)
 
-        signed = crypto.sign(key, tra_xml.encode(), 'sha256')
-        signed_cms = crypto.dump_certificate(crypto.FILETYPE_PEM, cert) + signed
+            signed_file = tmpdir / 'tra.p7s'
 
-        return base64.b64encode(signed_cms).decode()
+            cmd = [
+                'openssl', 'smime',
+                '-sign',
+                '-signer', str(self.cert_path),
+                '-inkey', str(self.key_path),
+                '-outform', 'DER',
+                '-md', 'sha1',
+                '-nodetach',
+                '-in', str(xml_file),
+                '-out', str(signed_file),
+            ]
+
+            try:
+                subprocess.run(cmd, check=True, capture_output=True)
+            except subprocess.CalledProcessError as e:
+                raise ARCAError(f'Error al firmar TRA con openssl: {e.stderr.decode()}')
+
+            signed_der = signed_file.read_bytes()
+            return base64.b64encode(signed_der).decode()
 
     def _get_ta_cache_path(self, service: str) -> Path:
         """Ruta del archivo de cache del TA por servicio"""
@@ -130,6 +144,21 @@ class WSAA:
         cache_path = self._get_ta_cache_path(service)
         cache_path.write_text(json.dumps(ta.to_dict(), indent=2))
 
+    def _get_zeep_client(self) -> Client:
+        """Configura zeep con mTLS usando los certificados"""
+        session = Session()
+
+        ssl_context = ssl.create_default_context()
+        ssl_context.check_hostname = True
+        ssl_context.verify_mode = ssl.CERT_REQUIRED
+
+        session.cert = (str(self.cert_path), str(self.key_path))
+        session.verify = True
+
+        transport = Transport(session=session)
+
+        return Client(wsdl=f'{self.wsaa_url}?WSDL', transport=transport)
+
     def get_ta(self, service: str = 'wsfe') -> TA:
         """
         Obtiene Token de Acceso válido para un servicio.
@@ -152,7 +181,7 @@ class WSAA:
         signed_tra = self._sign_tra(tra_xml)
 
         try:
-            client = Client(wsdl=f'{self.wsaa_url}?WSDL')
+            client = self._get_zeep_client()
             response = client.service.loginCms(signed_tra)
         except Exception as e:
             raise ARCAError(f'WSAA fallo al autenticar: {str(e)}')

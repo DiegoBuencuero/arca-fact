@@ -13,6 +13,7 @@ cryptography = "*"
 pyopenssl = "*"
 qrcode = "*"
 reportlab = "*"
+asn1crypto = "*"
 
 [dev-packages]
 pytest = "*"
