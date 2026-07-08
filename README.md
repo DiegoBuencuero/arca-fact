@@ -151,3 +151,4 @@ Implementado y testeado:
 - ✅ `secrets/` en `.gitignore` (jamás commitear certificados)
 - ✅ Empezar siempre en homologación
 - ✅ Todos los comprobantes incluyen `CondicionIVAReceptorId` (RG 5616/2024)
+# arca-fact
