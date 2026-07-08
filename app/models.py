@@ -4,7 +4,7 @@ from django.contrib.auth.models import User
 
 class Sucursal(models.Model):
     nombre = models.CharField(max_length=255)
-    numero = models.IntegerField(unique=True)
+    numero = models.IntegerField(unique=True)  # Punto de venta ARCA (PtoVta en WSFEv1)
     direccion = models.CharField(max_length=255)
     ciudad = models.CharField(max_length=100)
     provincia = models.CharField(max_length=100)
@@ -31,9 +31,21 @@ class Cliente(models.Model):
         ('OTRO', 'Otro'),
     ]
 
+    CONDICION_IVA_CHOICES = [
+        ('RESPONSABLE_INSCRIPTO', 'Responsable Inscripto'),
+        ('RESPONSABLE_NO_INSCRIPTO', 'Responsable No Inscripto'),
+        ('EXENTO', 'Exento'),
+        ('CONSUMIDOR_FINAL', 'Consumidor Final'),
+        ('MONOTRIBUTISTA', 'Monotributista'),
+        ('MONOTRIBUTISTA_SOCIAL', 'Monotributista Social'),
+        ('IVA_LIBERADO_LEY_19640', 'IVA Liberado Ley 19640'),
+        ('IVA_NO_ALCANZADO', 'IVA No Alcanzado'),
+    ]
+
     nombre = models.CharField(max_length=255)
     tipo_documento = models.CharField(max_length=10, choices=TIPO_DOCUMENTO_CHOICES)
     numero_documento = models.CharField(max_length=20)
+    condicion_iva = models.CharField(max_length=30, choices=CONDICION_IVA_CHOICES, default='CONSUMIDOR_FINAL')
     email = models.EmailField(blank=True)
     telefono = models.CharField(max_length=20, blank=True)
     direccion = models.CharField(max_length=255, blank=True)
@@ -62,11 +74,21 @@ class Producto(models.Model):
         ('M2', 'Metro Cuadrado'),
     ]
 
+    ALICUOTA_IVA_CHOICES = [
+        (0, '0%'),
+        (2.5, '2.5%'),
+        (5, '5%'),
+        (10.5, '10.5%'),
+        (21, '21%'),
+        (27, '27%'),
+    ]
+
     nombre = models.CharField(max_length=255)
     codigo = models.CharField(max_length=50, unique=True)
     descripcion = models.TextField(blank=True)
     unidad = models.CharField(max_length=10, choices=UNIDAD_CHOICES, default='U')
     precio_unitario = models.DecimalField(max_digits=10, decimal_places=2)
+    alicuota_iva = models.DecimalField(max_digits=5, decimal_places=2, choices=ALICUOTA_IVA_CHOICES, default=21)
     activo = models.BooleanField(default=True)
     creado_en = models.DateTimeField(auto_now_add=True)
     actualizado_en = models.DateTimeField(auto_now=True)
@@ -94,8 +116,8 @@ class Venta(models.Model):
         ('ANULADA', 'Anulada'),
     ]
 
-    sucursal = models.ForeignKey(Sucursal, on_delete=models.CASCADE, related_name='ventas')
-    cliente = models.ForeignKey(Cliente, on_delete=models.CASCADE, related_name='ventas')
+    sucursal = models.ForeignKey(Sucursal, on_delete=models.PROTECT, related_name='ventas')
+    cliente = models.ForeignKey(Cliente, on_delete=models.PROTECT, null=True, blank=True, related_name='ventas')
     numero = models.IntegerField()
     tipo_comprobante = models.CharField(max_length=2, choices=TIPO_COMPROBANTE_CHOICES)
     estado = models.CharField(max_length=20, choices=ESTADO_CHOICES, default='BORRADOR')
@@ -116,7 +138,8 @@ class Venta(models.Model):
         ordering = ['-fecha']
 
     def __str__(self):
-        return f"{self.get_tipo_comprobante_display()} {self.numero} - {self.cliente.nombre}"
+        cliente_str = self.cliente.nombre if self.cliente else "Consumidor Final"
+        return f"{self.get_tipo_comprobante_display()} {self.numero} - {cliente_str}"
 
 
 class ItemVenta(models.Model):
@@ -137,14 +160,23 @@ class ItemVenta(models.Model):
 
 class Comprobante(models.Model):
     venta = models.OneToOneField(Venta, on_delete=models.CASCADE, related_name='comprobante')
+    cbte_tipo = models.CharField(max_length=4, default='FB')  # 'FA', 'FB', 'FB', 'NCB', etc.
+    punto_venta = models.PositiveIntegerField(default=1)
+    numero = models.PositiveIntegerField(default=0)
+    neto = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    iva = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     cae = models.CharField(max_length=14)
     cae_vencimiento = models.DateField()
-    qr_codigo = models.TextField()
+    qr_codigo = models.TextField(blank=True)
     pdf_path = models.CharField(max_length=255, blank=True)
     creado_en = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        unique_together = ('cbte_tipo', 'punto_venta', 'numero')
+
     def __str__(self):
-        return f"Comprobante {self.cae}"
+        return f"{self.cbte_tipo}-{self.punto_venta:05d}-{self.numero:08d} (CAE {self.cae})"
 
 
 class Pago(models.Model):
