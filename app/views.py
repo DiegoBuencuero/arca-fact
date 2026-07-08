@@ -6,6 +6,8 @@ from .serializers import (
     SucursalSerializer, ClienteSerializer, ProductoSerializer,
     VentaSerializer, ItemVentaSerializer, ComprobanteSerializer, PagoSerializer
 )
+from .facturacion import facturar_venta
+from .services.wsaa import ARCAError
 
 
 class SucursalViewSet(viewsets.ModelViewSet):
@@ -32,6 +34,41 @@ class VentaViewSet(viewsets.ModelViewSet):
     queryset = Venta.objects.all()
     serializer_class = VentaSerializer
     filterset_fields = ['estado', 'tipo_comprobante', 'sucursal', 'cliente']
+
+    @action(detail=True, methods=['post'])
+    def facturar(self, request, pk=None):
+        """Emite comprobante fiscal contra ARCA"""
+        venta = self.get_object()
+
+        try:
+            comprobante = facturar_venta(venta)
+            venta.refresh_from_db()
+
+            return Response({
+                'venta_id': venta.id,
+                'estado': venta.estado,
+                'comprobante': {
+                    'tipo': comprobante.cbte_tipo,
+                    'numero_completo': f"{comprobante.punto_venta:05d}-{comprobante.numero:08d}",
+                    'cae': comprobante.cae,
+                    'cae_vencimiento': comprobante.cae_vencimiento.isoformat(),
+                    'total': str(comprobante.total),
+                }
+            }, status=status.HTTP_200_OK)
+
+        except ValueError as e:
+            # Validación fallida
+            return Response(
+                {'error': str(e)},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        except ARCAError as e:
+            # ARCA rechazó o error de red/timeout
+            venta.refresh_from_db()
+            return Response(
+                {'error': str(e), 'estado_venta': venta.estado},
+                status=status.HTTP_502_BAD_GATEWAY
+            )
 
     @action(detail=True, methods=['post'])
     def autorizar(self, request, pk=None):
