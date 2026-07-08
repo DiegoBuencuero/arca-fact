@@ -1,16 +1,14 @@
 import os
 from pathlib import Path
-from dotenv import load_dotenv
-
-load_dotenv()
+from decouple import config
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-dev-key-change-in-production')
+SECRET_KEY = config('SECRET_KEY', default='django-insecure-dev-key-change-in-production')
 
-DEBUG = os.getenv('DEBUG', 'True') == 'True'
+DEBUG = config('DEBUG', default=True, cast=bool)
 
-ALLOWED_HOSTS = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1').split(',')
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -98,12 +96,12 @@ REST_FRAMEWORK = {
     ],
 }
 
-CORS_ALLOWED_ORIGINS = os.getenv('CORS_ALLOWED_ORIGINS', 'http://localhost:3000').split(',')
+CORS_ALLOWED_ORIGINS = config('CORS_ALLOWED_ORIGINS', default='http://localhost:3000').split(',')
 
 ARCA = {
-    'CUIT': os.getenv('ARCA_CUIT', ''),
-    'WSAA_URL': os.getenv('ARCA_WSAA_URL', 'https://wsaa.afip.gov.ar/ws/services/LoginCMS'),
-    'WSFEV1_URL': os.getenv('ARCA_WSFEV1_URL', 'https://servicios1.afip.gov.ar/wsfev1/service.asmx'),
-    'CERT_PATH': os.getenv('ARCA_CERT_PATH', 'secrets/cert.pem'),
-    'KEY_PATH': os.getenv('ARCA_KEY_PATH', 'secrets/key.pem'),
+    'CUIT': config('ARCA_CUIT', default=20282196329, cast=int),
+    'CERT_PATH': str(BASE_DIR / config('ARCA_CERT_PATH', default='secrets/cert.pem')),
+    'KEY_PATH': str(BASE_DIR / config('ARCA_KEY_PATH', default='secrets/key.pem')),
+    'PRODUCCION': config('ARCA_PRODUCCION', default=False, cast=bool),
+    'TA_CACHE_DIR': str(BASE_DIR / 'secrets'),
 }

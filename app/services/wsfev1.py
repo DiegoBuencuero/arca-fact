@@ -1,0 +1,308 @@
+"""
+WSFEv1 - Web Service de Facturación Electrónica v1 de ARCA.
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from typing import List, Optional, Dict
+from zeep import Client
+
+from .codigos import (
+    CBTE_TIPO, DOC_TIPO, IVA_ALICUOTA,
+    CONDICION_IVA_RECEPTOR, PORCENTAJE_IVA
+)
+from .wsaa import WSAA, ARCAError
+
+
+@dataclass
+class ItemComprobante:
+    """Línea de detalle de un comprobante"""
+    codigo: str
+    descripcion: str
+    cantidad: Decimal
+    precio_unitario: Decimal
+    alicuota_iva_id: int  # ID del IVA (4=10.5%, 5=21%, etc.)
+
+    @property
+    def subtotal(self) -> Decimal:
+        return self.cantidad * self.precio_unitario
+
+    @property
+    def iva_pct(self) -> Decimal:
+        return Decimal(str(PORCENTAJE_IVA.get(self.alicuota_iva_id, 0)))
+
+    @property
+    def iva_monto(self) -> Decimal:
+        return (self.subtotal * self.iva_pct / 100).quantize(Decimal('0.01'))
+
+    @property
+    def total(self) -> Decimal:
+        return self.subtotal + self.iva_monto
+
+
+@dataclass
+class Comprobante:
+    """Estructura de un comprobante de venta para ARCA"""
+
+    cbte_tipo: str              # 'FA', 'FB', 'FC', etc.
+    punto_venta: int            # PV de ARCA (1-9999)
+    cbte_numero: int            # Número del comprobante
+
+    doc_receptor_tipo: str      # 'DNI', 'CUIT', etc.
+    doc_receptor_numero: int    # CUIT/DNI del cliente
+    condicion_iva_receptor: str # 'RESPONSABLE_INSCRIPTO', 'MONOTRIBUTISTA', etc.
+
+    fecha: str                  # YYYYMMDD
+    fecha_vencimiento: Optional[str] = None  # YYYYMMDD
+
+    items: List[ItemComprobante] = field(default_factory=list)
+    observaciones: Optional[str] = None
+
+    moneda: str = 'ARS'         # 'ARS' o 'USD'
+    ctz_moneda: Decimal = Decimal('1')  # cotización si no es ARS
+
+    def __post_init__(self):
+        """Valida el comprobante tras la inicialización"""
+        self._validate()
+
+    def _validate(self):
+        """Validaciones básicas"""
+        if self.cbte_tipo not in CBTE_TIPO:
+            raise ValueError(f'Tipo de comprobante inválido: {self.cbte_tipo}')
+
+        if self.doc_receptor_tipo not in DOC_TIPO:
+            raise ValueError(f'Tipo de documento inválido: {self.doc_receptor_tipo}')
+
+        if self.condicion_iva_receptor not in CONDICION_IVA_RECEPTOR:
+            raise ValueError(f'Condición IVA inválida: {self.condicion_iva_receptor}')
+
+        if not self.items:
+            raise ValueError('El comprobante debe tener al menos un item')
+
+    @property
+    def subtotal(self) -> Decimal:
+        """Subtotal sin IVA"""
+        return sum(item.subtotal for item in self.items).quantize(Decimal('0.01'))
+
+    @property
+    def iva_detallado(self) -> Dict[int, Decimal]:
+        """Monto de IVA por alícuota"""
+        iva_dict = {}
+        for item in self.items:
+            aid = item.alicuota_iva_id
+            if aid not in iva_dict:
+                iva_dict[aid] = Decimal('0')
+            iva_dict[aid] += item.iva_monto
+        return iva_dict
+
+    @property
+    def iva_total(self) -> Decimal:
+        """Total de IVA"""
+        return sum(self.iva_detallado.values()).quantize(Decimal('0.01'))
+
+    @property
+    def total(self) -> Decimal:
+        """Total del comprobante"""
+        return (self.subtotal + self.iva_total).quantize(Decimal('0.01'))
+
+
+class WSFEv1:
+    """Cliente WSFEv1 de ARCA"""
+
+    WSFEV1_HOMO = 'https://wswhomo.afip.gov.ar/wsfev1/service.asmx'
+    WSFEV1_PROD = 'https://servicios1.afip.gov.ar/wsfev1/service.asmx'
+
+    def __init__(self, wsaa: WSAA):
+        self.wsaa = wsaa
+        self.wsfev1_url = self.WSFEV1_PROD if wsaa.produccion else self.WSFEV1_HOMO
+        self._client = None
+
+    @property
+    def client(self) -> Client:
+        """Lazy-load del cliente SOAP"""
+        if self._client is None:
+            self._client = Client(wsdl=f'{self.wsfev1_url}?WSDL')
+        return self._client
+
+    def _get_auth(self) -> dict:
+        """Obtiene credenciales para autenticación en WSFEv1"""
+        ta = self.wsaa.get_ta('wsfe')
+        return {
+            'Token': ta.token,
+            'Sign': ta.sign,
+            'Cuit': self.wsaa.cuit,
+        }
+
+    def fe_dummy(self) -> dict:
+        """Test de conectividad"""
+        try:
+            response = self.client.service.FEDummy()
+            return {
+                'app_server': response['AppServer'],
+                'db_server': response['DbServer'],
+                'auth_server': response['AuthServer'],
+            }
+        except Exception as e:
+            raise ARCAError(f'FEDummy falló: {str(e)}')
+
+    def fe_param_get_tipos_cbte(self) -> dict:
+        """Obtiene tipos de comprobantes permitidos"""
+        try:
+            auth = self._get_auth()
+            response = self.client.service.FEParamGetTiposCbte(auth)
+
+            if response['ResultGet']['Resultado'] != 'A':
+                raise ARCAError(
+                    f"Error en FEParamGetTiposCbte: {response['ResultGet']['Observaciones']}"
+                )
+
+            tipos = {}
+            for cbte in response['ResultGet']['CbteTipo']:
+                tipos[cbte['Codigo']] = cbte['Descripcion']
+
+            return tipos
+        except Exception as e:
+            raise ARCAError(f'FEParamGetTiposCbte falló: {str(e)}')
+
+    def fe_param_get_tipos_iva(self) -> dict:
+        """Obtiene tipos de IVA permitidos"""
+        try:
+            auth = self._get_auth()
+            response = self.client.service.FEParamGetTiposIva(auth)
+
+            if response['ResultGet']['Resultado'] != 'A':
+                raise ARCAError(
+                    f"Error en FEParamGetTiposIva: {response['ResultGet']['Observaciones']}"
+                )
+
+            tipos = {}
+            for iva in response['ResultGet']['IvaTipo']:
+                tipos[iva['Id']] = {
+                    'desc': iva['Desc'],
+                    'valor': float(iva['Valor']),
+                }
+
+            return tipos
+        except Exception as e:
+            raise ARCAError(f'FEParamGetTiposIva falló: {str(e)}')
+
+    def fe_comp_ultimo_autorizado(self, punto_venta: int, cbte_tipo: str) -> int:
+        """Obtiene el número del último comprobante autorizado"""
+        try:
+            auth = self._get_auth()
+            cbte_tipo_id = CBTE_TIPO[cbte_tipo]
+
+            response = self.client.service.FECompUltimoAutorizado(
+                auth, punto_venta, cbte_tipo_id
+            )
+
+            if response['ResultGet']['Resultado'] != 'A':
+                raise ARCAError(
+                    f"Error en FECompUltimoAutorizado: {response['ResultGet']['Observaciones']}"
+                )
+
+            return response['ResultGet']['CbteNro']
+        except Exception as e:
+            raise ARCAError(f'FECompUltimoAutorizado falló: {str(e)}')
+
+    def fe_cae_solicitar(self, comprobante: Comprobante) -> dict:
+        """Solicita CAE para un comprobante"""
+        try:
+            auth = self._get_auth()
+
+            items_array = []
+            for item in comprobante.items:
+                items_array.append({
+                    'Codigo': item.codigo,
+                    'Descripcion': item.descripcion,
+                    'Cantidad': float(item.cantidad),
+                    'PrecioUnitario': float(item.precio_unitario),
+                    'Alicuota': PORCENTAJE_IVA[item.alicuota_iva_id],
+                    'ImptoLiq': float(item.iva_monto),
+                    'Total': float(item.total),
+                })
+
+            tributos = []
+            for aid, monto in comprobante.iva_detallado.items():
+                tributos.append({
+                    'Id': aid,
+                    'Desc': f"IVA {PORCENTAJE_IVA[aid]}%",
+                    'BaseImp': float(comprobante.subtotal),
+                    'Alic': PORCENTAJE_IVA[aid],
+                    'Importe': float(monto),
+                })
+
+            request = {
+                'Auth': auth,
+                'FeCAEReq': {
+                    'FeCabReq': {
+                        'CantReg': 1,
+                        'PtoVta': comprobante.punto_venta,
+                        'CbteTipo': CBTE_TIPO[comprobante.cbte_tipo],
+                    },
+                    'FeDetReq': {
+                        'FEFormaPago': [
+                            {
+                                'Concepto': comprobante.cbte_numero,
+                                'DocTipo': DOC_TIPO[comprobante.doc_receptor_tipo],
+                                'DocNro': comprobante.doc_receptor_numero,
+                                'CbteDesde': comprobante.cbte_numero,
+                                'CbteHasta': comprobante.cbte_numero,
+                                'CbteFecha': int(comprobante.fecha.replace('-', '')),
+                                'ImpTotal': float(comprobante.total),
+                                'ImpTotConc': 0,
+                                'ImpNeto': float(comprobante.subtotal),
+                                'ImpOpEx': 0,
+                                'ImpTrib': float(comprobante.iva_total),
+                                'ImpIVA': float(comprobante.iva_total),
+                                'Moneda': comprobante.moneda,
+                                'CtzMoneda': float(comprobante.ctz_moneda),
+                                'Iva': tributos,
+                                'Tributos': [],
+                                'Opcional': [],
+                                'Actividades': [],
+                                'Compradores': [],
+                            }
+                        ]
+                    }
+                }
+            }
+
+            response = self.client.service.FECAESolicitar(**request)
+
+            fe_result = response['FeDetResult']['FEResultados']['Comprobante']
+            if fe_result['Resultado'] != 'A':
+                obs = '\n'.join([o['Msg'] for o in fe_result.get('Observaciones', [])])
+                raise ARCAError(f"CAE rechazado: {obs}")
+
+            return {
+                'cae': fe_result['CAE'],
+                'cae_vencimiento': fe_result['CAEFchVto'],
+                'cbte_numero': fe_result['CbteNro'],
+                'resultado': fe_result['Resultado'],
+            }
+        except Exception as e:
+            if isinstance(e, ARCAError):
+                raise
+            raise ARCAError(f'FECAESolicitar falló: {str(e)}')
+
+    def fe_comp_consultar(self, punto_venta: int, cbte_tipo: str, cbte_numero: int) -> dict:
+        """Consulta el estado de un comprobante"""
+        try:
+            auth = self._get_auth()
+            cbte_tipo_id = CBTE_TIPO[cbte_tipo]
+
+            response = self.client.service.FECompConsultar(
+                auth, punto_venta, cbte_tipo_id, cbte_numero
+            )
+
+            comp = response['ResultGet']['Comprobante']
+            return {
+                'cbte_numero': comp['CbteNro'],
+                'estado': comp['Resultado'],
+                'cae': comp.get('CAE', ''),
+                'cae_vencimiento': comp.get('CAEFchVto', ''),
+            }
+        except Exception as e:
+            raise ARCAError(f'FECompConsultar falló: {str(e)}')

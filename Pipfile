@@ -4,14 +4,20 @@ verify_ssl = true
 name = "pypi"
 
 [packages]
-Django = "~=4.2"
-python-dotenv = "*"
+django = "*"
 djangorestframework = "*"
 django-cors-headers = "*"
+python-decouple = "*"
+zeep = "*"
+cryptography = "*"
+pyopenssl = "*"
+qrcode = "*"
+reportlab = "*"
 
 [dev-packages]
 pytest = "*"
 pytest-django = "*"
+pytest-mock = "*"
 
 [requires]
 python_version = "3.12"
