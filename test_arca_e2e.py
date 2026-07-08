@@ -105,6 +105,22 @@ Certificado: settle2
 CN: settle2
             """)
 
+        elif "TA vigente en el servidor" in error_msg or "CEE ya posee" in error_msg:
+            print(f"⏱️  RATE LIMITING DE ARCA")
+            print("=" * 70)
+            print(f"""
+ARCA tiene un TA válido vigente del intento anterior.
+Este es un límite de rate limiting en homologación.
+
+Soluciones:
+1. Esperar 12 horas a que expire el TA anterior
+2. Usar un certificado/alias de computador diferente
+3. Usar el TA cacheado del intento anterior (si existe)
+
+Si ya tienes un TA cacheado en secrets/ta_wsfe.json,
+el siguiente intento lo usará automáticamente.
+            """)
+
         elif "Firma inválida" in error_msg:
             print(f"❌ ERROR EN FIRMA PKCS#7")
             print("=" * 70)

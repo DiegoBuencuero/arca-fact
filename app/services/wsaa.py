@@ -184,7 +184,16 @@ class WSAA:
             client = self._get_zeep_client()
             response = client.service.loginCms(signed_tra)
         except Exception as e:
-            raise ARCAError(f'WSAA fallo al autenticar: {str(e)}')
+            error_msg = str(e)
+
+            if "El CEE ya posee un TA valido" in error_msg:
+                raise ARCAError(
+                    f'WSAA: TA vigente en el servidor. '
+                    f'Espera 12 horas o usa otro CUIT/computador. '
+                    f'Detalles: {error_msg}'
+                )
+
+            raise ARCAError(f'WSAA fallo al autenticar: {error_msg}')
 
         ta = TA(
             token=response['credentials']['token'],
