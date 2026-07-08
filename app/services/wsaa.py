@@ -30,7 +30,9 @@ class TA:
         self.token = token
         self.sign = sign
         self.expiration = expiration
-        self.is_valid = expiration > datetime.now()
+
+        now = datetime.now(tz=expiration.tzinfo) if expiration.tzinfo else datetime.now()
+        self.is_valid = expiration > now
 
     def to_dict(self) -> dict:
         return {
@@ -123,7 +125,7 @@ class WSAA:
         return self.ta_cache_dir / f'ta_{service}.json'
 
     def _load_ta_from_cache(self, service: str) -> Optional[TA]:
-        """Carga el TA del cache si existe y es válido"""
+        """Carga el TA del cache si existe y es válido (con margen de 10 min)"""
         cache_path = self._get_ta_cache_path(service)
 
         if not cache_path.exists():
@@ -132,7 +134,11 @@ class WSAA:
         try:
             data = json.loads(cache_path.read_text())
             ta = TA.from_dict(data)
-            if ta.is_valid:
+
+            now = datetime.now(tz=ta.expiration.tzinfo) if ta.expiration.tzinfo else datetime.now()
+
+            margen = timedelta(minutes=10)
+            if ta.expiration - now > margen:
                 return ta
         except (json.JSONDecodeError, KeyError, ValueError):
             pass
@@ -195,12 +201,32 @@ class WSAA:
 
             raise ARCAError(f'WSAA fallo al autenticar: {error_msg}')
 
+        try:
+            root = ET.fromstring(str(response))
+        except ET.ParseError as e:
+            raise ARCAError(f'Error al parsear respuesta XML de WSAA: {str(e)}')
+
+        token = root.findtext('.//token')
+        sign = root.findtext('.//sign')
+        expiration_str = root.findtext('.//expirationTime')
+        generado = root.findtext('.//generationTime')
+
+        if not all([token, sign, expiration_str]):
+            raise ARCAError(
+                'Respuesta de WSAA incompleta: falta token, sign o expirationTime'
+            )
+
+        try:
+            expiration = datetime.fromisoformat(
+                expiration_str.replace('Z', '+00:00')
+            )
+        except (ValueError, AttributeError) as e:
+            raise ARCAError(f'Error al parsear fecha de expiración: {str(e)}')
+
         ta = TA(
-            token=response['credentials']['token'],
-            sign=response['credentials']['sign'],
-            expiration=datetime.fromisoformat(
-                response['credentials']['expirationTime'].replace('Z', '+00:00')
-            ),
+            token=token,
+            sign=sign,
+            expiration=expiration,
         )
 
         self._save_ta_to_cache(service, ta)
