@@ -86,6 +86,17 @@ class Comprobante:
         return sum(item.subtotal for item in self.items).quantize(Decimal('0.01'))
 
     @property
+    def subtotal_por_alicuota(self) -> Dict[int, Decimal]:
+        """Subtotal (neto) por alícuota"""
+        subtotal_dict = {}
+        for item in self.items:
+            aid = item.alicuota_iva_id
+            if aid not in subtotal_dict:
+                subtotal_dict[aid] = Decimal('0')
+            subtotal_dict[aid] += item.subtotal
+        return subtotal_dict
+
+    @property
     def iva_detallado(self) -> Dict[int, Decimal]:
         """Monto de IVA por alícuota"""
         iva_dict = {}
@@ -225,11 +236,14 @@ class WSFEv1:
             ArrayOfAlicIva = self.client.get_type(f'{ns}ArrayOfAlicIva')
 
             iva_items = []
-            for aid, monto in comprobante.iva_detallado.items():
+            # BaseImp debe ser el subtotal (neto) de CADA alícuota, redondeado a 2 decimales
+            for aid in comprobante.iva_detallado.keys():
+                base_imp = comprobante.subtotal_por_alicuota.get(aid, Decimal('0')).quantize(Decimal('0.01'))
+                iva_monto = comprobante.iva_detallado[aid].quantize(Decimal('0.01'))
                 iva_items.append(AlicIva(
                     Id=aid,
-                    BaseImp=float(comprobante.subtotal),
-                    Importe=float(monto),
+                    BaseImp=float(base_imp),
+                    Importe=float(iva_monto),
                 ))
             iva_array = ArrayOfAlicIva(iva_items) if iva_items else None
 
