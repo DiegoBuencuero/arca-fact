@@ -193,16 +193,19 @@ class WSFEv1:
             auth = self._get_auth()
             cbte_tipo_id = CBTE_TIPO[cbte_tipo]
 
-            response = self.client.service.FECompUltimoAutorizado(
-                auth, punto_venta, cbte_tipo_id
+            result = self.client.service.FECompUltimoAutorizado(
+                Auth=auth,
+                PtoVta=punto_venta,
+                CbteTipo=cbte_tipo_id
             )
 
-            if response['ResultGet']['Resultado'] != 'A':
-                raise ARCAError(
-                    f"Error en FECompUltimoAutorizado: {response['ResultGet']['Observaciones']}"
-                )
+            if hasattr(result, 'Errors') and result.Errors:
+                errs = [f"{e.Code}: {e.Msg}" for e in result.Errors.Err]
+                raise ARCAError(f"FECompUltimoAutorizado: {'; '.join(errs)}")
 
-            return response['ResultGet']['CbteNro']
+            return result.CbteNro
+        except ARCAError:
+            raise
         except Exception as e:
             raise ARCAError(f'FECompUltimoAutorizado falló: {str(e)}')
 
@@ -271,20 +274,20 @@ class WSFEv1:
 
             response = self.client.service.FECAESolicitar(**request)
 
-            fe_result = response['FeDetResult']['FEResultados']['Comprobante']
-            if fe_result['Resultado'] != 'A':
-                obs = '\n'.join([o['Msg'] for o in fe_result.get('Observaciones', [])])
+            fe_result = response.FeDetResult.FEResultados.Comprobante
+            if fe_result.Resultado != 'A':
+                obs = '\n'.join([o.Msg for o in fe_result.Observaciones]) if fe_result.Observaciones else 'Unknown error'
                 raise ARCAError(f"CAE rechazado: {obs}")
 
             return {
-                'cae': fe_result['CAE'],
-                'cae_vencimiento': fe_result['CAEFchVto'],
-                'cbte_numero': fe_result['CbteNro'],
-                'resultado': fe_result['Resultado'],
+                'cae': fe_result.CAE,
+                'cae_vencimiento': fe_result.CAEFchVto,
+                'cbte_numero': fe_result.CbteNro,
+                'resultado': fe_result.Resultado,
             }
+        except ARCAError:
+            raise
         except Exception as e:
-            if isinstance(e, ARCAError):
-                raise
             raise ARCAError(f'FECAESolicitar falló: {str(e)}')
 
     def fe_comp_consultar(self, punto_venta: int, cbte_tipo: str, cbte_numero: int) -> dict:
@@ -293,16 +296,25 @@ class WSFEv1:
             auth = self._get_auth()
             cbte_tipo_id = CBTE_TIPO[cbte_tipo]
 
-            response = self.client.service.FECompConsultar(
-                auth, punto_venta, cbte_tipo_id, cbte_numero
+            result = self.client.service.FECompConsultar(
+                Auth=auth,
+                PtoVta=punto_venta,
+                CbteTipo=cbte_tipo_id,
+                CbteNro=cbte_numero
             )
 
-            comp = response['ResultGet']['Comprobante']
+            if hasattr(result, 'Errors') and result.Errors:
+                errs = [f"{e.Code}: {e.Msg}" for e in result.Errors.Err]
+                raise ARCAError(f"FECompConsultar: {'; '.join(errs)}")
+
+            comp = result.Comprobante
             return {
-                'cbte_numero': comp['CbteNro'],
-                'estado': comp['Resultado'],
-                'cae': comp.get('CAE', ''),
-                'cae_vencimiento': comp.get('CAEFchVto', ''),
+                'cbte_numero': comp.CbteNro,
+                'estado': comp.Resultado,
+                'cae': getattr(comp, 'CAE', ''),
+                'cae_vencimiento': getattr(comp, 'CAEFchVto', ''),
             }
+        except ARCAError:
+            raise
         except Exception as e:
             raise ARCAError(f'FECompConsultar falló: {str(e)}')
