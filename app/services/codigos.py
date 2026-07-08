@@ -8,11 +8,11 @@ CBTE_TIPO = {
     'NDA': 2,     # Nota de Débito A
     'NCA': 3,     # Nota de Crédito A
     'FB': 6,      # Factura B
-    'NDB': 63,    # Nota de Débito B
-    'NCB': 64,    # Nota de Crédito B
+    'NDB': 7,     # Nota de Débito B
+    'NCB': 8,     # Nota de Crédito B
     'FC': 11,     # Factura C
-    'NDC': 65,    # Nota de Débito C
-    'NCC': 66,    # Nota de Crédito C
+    'NDC': 12,    # Nota de Débito C
+    'NCC': 13,    # Nota de Crédito C
 }
 
 DOC_TIPO = {
@@ -35,13 +35,13 @@ PORCENTAJE_IVA = {v: k for k, v in IVA_ALICUOTA.items()}
 
 CONDICION_IVA_RECEPTOR = {
     'RESPONSABLE_INSCRIPTO': 1,
-    'MONOTRIBUTISTA': 2,
-    'CONSUMIDOR_FINAL': 3,
+    'RESPONSABLE_NO_INSCRIPTO': 2,
     'EXENTO': 4,
-    'NO_CATEGORIZADO': 5,
-    'PEQUEÑO_CONTRIBUYENTE_NO_INSCRIPTO': 6,
+    'CONSUMIDOR_FINAL': 5,
+    'MONOTRIBUTISTA': 6,
     'MONOTRIBUTISTA_SOCIAL': 13,
-    'AGRUPACION_PEQUEÑOS_CONTRIBUYENTES': 14,
+    'IVA_LIBERADO_LEY_19640': 15,
+    'IVA_NO_ALCANZADO': 16,
 }
 
 CONDICION_IVA_RECEPTOR_NOMBRES = {v: k for k, v in CONDICION_IVA_RECEPTOR.items()}
